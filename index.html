@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+
+<html>
+
+<head>
+    <meta charset="utf-8">
+    <title>Tenkasi Water Dashboard</title>
+
+```
+<!-- Leaflet -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<!-- Turf -->
+<script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
+
+<!-- Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+    body {
+        margin: 0;
+        display: flex;
+        font-family: Arial;
+    }
+
+    #map {
+        width: 70%;
+        height: 100vh;
+    }
+
+    #dashboard {
+        width: 30%;
+        padding: 15px;
+        background: #111;
+        color: white;
+        overflow: auto;
+    }
+
+    .card {
+        background: #222;
+        padding: 12px;
+        margin-bottom: 12px;
+        border-radius: 10px;
+    }
+
+    table {
+        width: 100%;
+        border-collapse: collapse;
+    }
+
+    th, td {
+        padding: 6px;
+        text-align: left;
+    }
+
+    th {
+        color: #4da6ff;
+    }
+
+    button {
+        width: 100%;
+        padding: 10px;
+        background: #4da6ff;
+        border: none;
+        color: white;
+        border-radius: 8px;
+        cursor: pointer;
+    }
+
+    button:hover {
+        background: #3399ff;
+    }
+</style>
+```
+
+</head>
+
+<body>
+
+<div id="map"></div>
+
+<div id="dashboard">
+    <h2>Tenkasi Buffer Analysis</h2>
+
+
+<div class="card">
+    <table border="1">
+        <tr><th>Taluk</th><td id="talukTitle">-</td></tr>
+        <tr><th>Water Body</th><td id="wbName">-</td></tr>
+
+        <tr><th>Area 2018</th><td id="wa18">-</td></tr>
+        <tr><th>Area 2021</th><td id="wa21">-</td></tr>
+        <tr><th>Area 2023</th><td id="wa23">-</td></tr>
+
+        <tr><th>Buffer 2018</th><td id="buf18">-</td></tr>
+        <tr><th>Buffer 2021</th><td id="buf21">-</td></tr>
+        <tr><th>Buffer 2023</th><td id="buf23">-</td></tr>
+
+        <tr><th>Buildings 2018</th><td id="b18">-</td></tr>
+        <tr><th>Buildings 2021</th><td id="b21">-</td></tr>
+        <tr><th>Buildings 2023</th><td id="b23">-</td></tr>
+    </table>
+</div>
+
+<div class="card">
+    <canvas id="chart"></canvas>
+</div>
+
+<div class="card">
+    <button onclick="exportToExcel()">Export to Excel</button>
+</div>
+```
+
+</div>
+
+<script>
+// ================= MAP =================
+var map = L.map('map').setView([8.95, 77.3], 10);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png')
+.addTo(map);
+
+// ================= VARIABLES =================
+let waterLayer, bufferLayer, talukGeo;
+let buildingData, chart;
+let selectedData = [];
+
+// ================= RESET =================
+function resetDashboard() {
+
+    talukTitle.innerText = "-";
+    wbName.innerText = "-";
+
+    wa18.innerText = "-";
+    wa21.innerText = "-";
+    wa23.innerText = "-";
+
+    buf18.innerText = "-";
+    buf21.innerText = "-";
+    buf23.innerText = "-";
+
+    b18.innerText = "-";
+    b21.innerText = "-";
+    b23.innerText = "-";
+
+    if (waterLayer) map.removeLayer(waterLayer);
+    if (bufferLayer) map.removeLayer(bufferLayer);
+
+    if (chart) {
+        chart.destroy();
+        chart = null;
+    }
+}
+
+// ================= EXPORT =================
+function exportToExcel() {
+
+    if (selectedData.length === 0) {
+        alert("No data selected!");
+        return;
+    }
+
+    let rows = [[
+        "Taluk","Water Body",
+        "Area 2018","Area 2021","Area 2023",
+        "Buffer 2018","Buffer 2021","Buffer 2023",
+        "Buildings 2018","Buildings 2021","Buildings 2023"
+    ]];
+
+    selectedData.forEach(d => {
+        rows.push([
+            d.taluk, d.name,
+            d.a18, d.a21, d.a23,
+            d.buf18, d.buf21, d.buf23,
+            d.b18, d.b21, d.b23
+        ]);
+    });
+
+    let csv = "data:text/csv;charset=utf-8," +
+        rows.map(e => e.join(",")).join("\n");
+
+    let link = document.createElement("a");
+    link.href = encodeURI(csv);
+    link.download = "water_dashboard_all.csv";
+    link.click();
+}
+
+// ================= LOAD DATA =================
+Promise.all([
+    fetch('geojson/tenkasi_taluk.geojson').then(r => r.json()),
+    fetch('geojson/water_analysis_final.geojson').then(r => r.json()),
+    fetch('geojson/buildings_all_years.geojson').then(r => r.json())
+]).then(([talukData, waterData, buildings]) => {
+
+    talukGeo = talukData;
+    buildingData = buildings;
+
+    L.geoJSON(talukData, {
+        style: { color: "black", fillOpacity: 0.2 },
+
+        onEachFeature: (feature, layer) => {
+
+            let talukName = feature.properties.shapeName || "Unknown";
+
+            layer.on('click', () => {
+
+                talukTitle.innerText = talukName;
+                map.fitBounds(layer.getBounds());
+
+                if (waterLayer) map.removeLayer(waterLayer);
+                if (bufferLayer) map.removeLayer(bufferLayer);
+
+                let filteredWater = waterData.features.filter(w =>
+                    turf.booleanIntersects(w, feature)
+                );
+
+                waterLayer = L.geoJSON(filteredWater, {
+
+                    onEachFeature: (wFeature, wLayer) => {
+
+                        let name = wFeature.properties.wb_name || "Unknown";
+
+                        wLayer.on('click', () => {
+
+                            if (bufferLayer) map.removeLayer(bufferLayer);
+
+                            wbName.innerText = name;
+
+                            let a18 = wFeature.properties.y2018_area_ha || 0;
+                            let a21 = wFeature.properties.y2021_area_ha || 0;
+                            let a23 = wFeature.properties.area_ha || 0;
+
+                            wa18.innerText = a18.toFixed(2);
+                            wa21.innerText = a21.toFixed(2);
+                            wa23.innerText = a23.toFixed(2);
+
+                            // BUFFER
+                            let buffer = turf.buffer(wFeature, 0.1, { units: 'kilometers' });
+                            bufferLayer = L.geoJSON(buffer).addTo(map);
+
+                            let bufVal = (turf.area(buffer) / 10000).toFixed(2);
+
+                            buf18.innerText = bufVal;
+                            buf21.innerText = bufVal;
+                            buf23.innerText = bufVal;
+
+                            // BUILDINGS COUNT
+                            let counts = {2018:0,2021:0,2023:0};
+
+                            buildingData.features.forEach(b => {
+                                if(turf.booleanIntersects(b, buffer)){
+                                    let y = b.properties.year;
+                                    if(counts[y] !== undefined) counts[y]++;
+                                }
+                            });
+
+                            b18.innerText = counts[2018];
+                            b21.innerText = counts[2021];
+                            b23.innerText = counts[2023];
+
+                            updateChart(counts, a18, a21, a23);
+
+                            selectedData.push({
+                                taluk: talukName,
+                                name: name,
+                                a18,a21,a23,
+                                buf18:bufVal,buf21:bufVal,buf23:bufVal,
+                                b18:counts[2018],b21:counts[2021],b23:counts[2023]
+                            });
+                        });
+                    }
+                }).addTo(map);
+            });
+        }
+    }).addTo(map);
+
+    // CLICK OUTSIDE RESET
+    map.on('click', function(e){
+
+        let pt = turf.point([e.latlng.lng, e.latlng.lat]);
+
+        let inside = talukGeo.features.some(f =>
+            turf.booleanPointInPolygon(pt, f)
+        );
+
+        if(!inside){
+            resetDashboard();
+        }
+    });
+});
+
+// ================= CHART =================
+function updateChart(counts,a18,a21,a23){
+
+    if(chart) chart.destroy();
+
+    chart = new Chart(document.getElementById("chart"),{
+        data:{
+            labels:['2018','2021','2023'],
+            datasets:[
+                {
+                    type:'bar',
+                    label:'Buildings',
+                    data:[counts[2018],counts[2021],counts[2023]]
+                },
+                {
+                    type:'line',
+                    label:'Water Area',
+                    data:[a18,a21,a23]
+                }
+            ]
+        }
+    });
+}
+</script>
+
+</body>
+</html>
